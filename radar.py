@@ -5,7 +5,7 @@ import xml.etree.ElementTree as ET
 # ---------- EDIT THESE ----------
 # Copy the RSS links from https://www.myjobmag.com/feeds/ (tap "Copy")
 NIGERIA_FEEDS = [
-    # "paste the Detailed RSS Feed link here",
+    "https://www.myjobmag.com/jobsxml_by_categories.xml",
 ]
 # Company slug = the last part of its careers page link,
 # e.g. jobs.lever.co/SLUG, job-boards.greenhouse.io/SLUG, jobs.ashbyhq.com/SLUG
@@ -89,23 +89,29 @@ def main():
     sources += [(lever, s, False) for s in LEVER]
     sources += [(ashby, s, False) for s in ASHBY]
     # Remote boards ask not to be polled often, so check them every 6+ hours
-    if time.time() - state["remote_checked"] > 6 * 3600:
+    manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    if manual or time.time() - state["remote_checked"] > 6 * 3600:
         sources += [(remotive, None, True), (remoteok, None, True)]
         state["remote_checked"] = time.time()
 
     found = {}
+    report = []
     for fetch, arg, remote_board in sources:
+        name = "MyJobMag" if fetch is nigerian_feed else f"{fetch.__name__} {arg or ''}".strip()
         try:
+            count = 0
             for j in fetch(arg):
+                count += 1
                 r = rank(j, remote_board)
                 if r and j["link"] and j["link"] not in seen and TITLE.search(j["title"]):
                     found[j["link"]] = (r, j)
+            report.append(f"{name}: read {count} jobs")
         except Exception as e:
-            print(f"Skipped {fetch.__name__} {arg or ''}: {e}")
+            report.append(f"{name}: FAILED ({e})")
 
     labels = {1: "🇳🇬 NIGERIA", 2: "🌍 OPEN TO YOU", 3: "❓ CHECK ELIGIBILITY"}
     for r, j in sorted(found.values(), key=lambda x: x[0]):
-        source = j["company"] + (f" | {j['location']}" if j["location"] else "")
+        source = " | ".join(x for x in (j["company"], j["location"]) if x)
         send(f"{labels[r]}\n{j['title']}\n{source}\n{j['link']}")
         state["links"].append(j["link"])
         time.sleep(3)
@@ -113,7 +119,9 @@ def main():
     state["links"] = state["links"][-3000:]
     with open("seen.json", "w") as f:
         json.dump(state, f)
-    print(f"Sent {len(found)} new jobs")
+    summary = f"Radar check done. {len(found)} new design jobs.\n" + "\n".join(report)
+    print(summary)
+    send(summary)
 
 if __name__ == "__main__":
     main()
