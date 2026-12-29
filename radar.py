@@ -6,6 +6,10 @@ import xml.etree.ElementTree as ET
 # Copy the RSS links from https://www.myjobmag.com/feeds/ (tap "Copy")
 NIGERIA_FEEDS = [
     "https://www.myjobmag.com/jobsxml_by_categories.xml",
+    "https://www.hotnigerianjobs.com/feed/rss.xml",
+    "https://www.jobgurus.com.ng/jobs/feed",
+    "https://www.ogajob.com.ng/feed/",      # trial
+    "https://jobs.delon.ng/feed/",          # trial
 ]
 # Company slug = the last part of its careers page link,
 # e.g. jobs.lever.co/SLUG, job-boards.greenhouse.io/SLUG, jobs.ashbyhq.com/SLUG
@@ -13,8 +17,17 @@ GREENHOUSE, LEVER, ASHBY = [], [], []
 # --------------------------------
 
 TITLE = re.compile(r"\b(ui|ux|product designer|product design|web designer|web design|interaction designer)\b", re.I)
-NIGERIA = re.compile(r"\b(nigeria|lagos|abuja|ibadan|port harcourt|enugu|kano)\b", re.I)
+NIGERIA = re.compile(r"\b(nigeria|abuja|fct|abia|adamawa|akwa ibom|anambra|bauchi|bayelsa|benue|borno|cross river|delta state|ebonyi|edo|ekiti|enugu|gombe|imo|jigawa|kaduna|kano|katsina|kebbi|kogi|kwara|lagos|nasarawa|nassarawa|niger state|ogun|ondo|osun|oyo|plateau state|rivers state|sokoto|taraba|yobe|zamfara|ibadan|port harcourt|benin city|ikeja|lekki|abeokuta|akure|ilorin|jos|owerri|uyo|calabar|asaba|warri|onitsha|awka|aba|minna|maiduguri|yola|lokoja|makurdi|osogbo)\b", re.I)
 OPEN = re.compile(r"\b(worldwide|anywhere|global|africa|emea)\b", re.I)
+
+# Developer and engineer roles are skipped unless the title also says "design"
+CODING = re.compile(r"\b(developer|engineer)\b", re.I)
+
+# Titles above entry/mid level are skipped
+SENIOR = re.compile(r"\b(senior|sr|lead|principal|staff|head|director|manager|vp)\b", re.I)
+
+def wanted(title):
+    return not SENIOR.search(title) and bool(TITLE.search(title)) and not (CODING.search(title) and "design" not in title.lower())
 
 def get(url):
     req = urllib.request.Request(url, headers={"User-Agent": "design-job-radar (personal use)"})
@@ -42,6 +55,11 @@ def remoteok(_):
     for j in get_json("https://remoteok.com/api"):
         if "position" in j:
             yield job(j["position"], j.get("company"), j.get("location"), j.get("url"))
+
+def weworkremotely(_):
+    url = "https://weworkremotely.com/categories/remote-design-jobs.rss"
+    for item in ET.fromstring(get(url)).iter("item"):
+        yield job(item.findtext("title"), "", item.findtext("region"), item.findtext("link"))
 
 def greenhouse(s):
     for j in get_json(f"https://boards-api.greenhouse.io/v1/boards/{s}/jobs")["jobs"]:
@@ -91,23 +109,30 @@ def main():
     # Remote boards ask not to be polled often, so check them every 6+ hours
     manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     if manual or time.time() - state["remote_checked"] > 6 * 3600:
-        sources += [(remotive, None, True), (remoteok, None, True)]
+        sources += [(remotive, None, True), (remoteok, None, True), (weworkremotely, None, True)]
         state["remote_checked"] = time.time()
 
     found = {}
     report = []
+    pages_ok, pages_failed = 0, []
     for fetch, arg, remote_board in sources:
-        name = "MyJobMag" if fetch is nigerian_feed else f"{fetch.__name__} {arg or ''}".strip()
+        name = arg.split("/")[2] if fetch is nigerian_feed else f"{fetch.__name__} {arg or ''}".strip()
         try:
             count = 0
             for j in fetch(arg):
                 count += 1
                 r = rank(j, remote_board)
-                if r and j["link"] and j["link"] not in seen and TITLE.search(j["title"]):
+                if r and j["link"] and j["link"] not in seen and wanted(j["title"]):
                     found[j["link"]] = (r, j)
-            report.append(f"{name}: read {count} jobs")
+            if fetch in (greenhouse, lever, ashby):
+                pages_ok += 1
+            else:
+                report.append(f"{name}: read {count} jobs")
         except Exception as e:
-            report.append(f"{name}: FAILED ({e})")
+            if fetch in (greenhouse, lever, ashby):
+                pages_failed.append(arg)
+            else:
+                report.append(f"{name}: FAILED ({e})")
 
     labels = {1: "🇳🇬 NIGERIA", 2: "🌍 OPEN TO YOU", 3: "❓ CHECK ELIGIBILITY"}
     for r, j in sorted(found.values(), key=lambda x: x[0]):
@@ -119,6 +144,9 @@ def main():
     state["links"] = state["links"][-3000:]
     with open("seen.json", "w") as f:
         json.dump(state, f)
+    report.append(f"Company pages read: {pages_ok}")
+    if pages_failed:
+        report.append("Company pages failed: " + ", ".join(pages_failed))
     summary = f"Radar check done. {len(found)} new design jobs.\n" + "\n".join(report)
     print(summary)
     send(summary)
